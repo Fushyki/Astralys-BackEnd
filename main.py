@@ -5,10 +5,17 @@ import hmac
 import secrets
 import unicodedata
 import time
+import json
+import re
+import http.client
+import urllib.parse
+import urllib.request
 from collections import defaultdict
 from fastapi import FastAPI, Depends, HTTPException, status, Request, Response, Query, Path, Header
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List
 from datetime import datetime, timedelta
@@ -18,6 +25,7 @@ import models
 import schemas
 import security
 import enka
+from palavras_bloqueadas import PALAVRAS_BLOQUEADAS
 
 # Garante que as tabelas existam no banco SQL
 Base.metadata.create_all(bind=engine)
@@ -762,6 +770,11 @@ def sincronizar_projetos(
 
 publish_rate_limiter = SlidingWindowRateLimiter()
 admin_fail_limiter = SlidingWindowRateLimiter()
+report_rate_limiter = SlidingWindowRateLimiter()
+
+MAX_TIMES_POR_DIA = 300  # cota da galeria inteira, contra publicação em massa vinda de muitos IPs
+DENUNCIAS_PARA_ESCONDER = 3
+TURNSTILE_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 
 
 def _fold(s: str) -> str:
@@ -773,11 +786,45 @@ def _client_ip(request: Request) -> str:
     return forwarded.split(",")[-1].strip() if forwarded else (request.client.host if request.client else "unknown")
 
 
+def _tem_termo_bloqueado(texto: str) -> bool:
+    # Palavra inteira (e o plural em "s"): "disputa" e "reputação" passam.
+    palavras = re.findall(r"[a-z0-9]+", _fold(texto))
+    return any(p in PALAVRAS_BLOQUEADAS or p.removesuffix("s") in PALAVRAS_BLOQUEADAS for p in palavras)
+
+
+def _passou_no_turnstile(token: str, ip: str) -> bool:
+    """Confere o token no Cloudflare. Sem TURNSTILE_SECRET (dev local) não há verificação."""
+    secret = os.environ.get("TURNSTILE_SECRET", "")
+    if not secret:
+        return True
+    if not token:
+        return False
+    corpo = urllib.parse.urlencode({"secret": secret, "response": token, "remoteip": ip}).encode()
+    try:
+        with urllib.request.urlopen(TURNSTILE_URL, data=corpo, timeout=8) as resposta:
+            return json.load(resposta).get("success") is True
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+
+
+def _visiveis(db: Session):
+    """Times da galeria sem os escondidos por denúncias."""
+    escondidos = select(models.Denuncia.time_id).group_by(models.Denuncia.time_id).having(func.count() >= DENUNCIAS_PARA_ESCONDER)
+    return db.query(models.TimePublico).filter(models.TimePublico.id.not_in(escondidos))
+
+
 @app.post("/times", response_model=schemas.TimePublicoCriado, status_code=201, tags=["Times públicos"])
 def publicar_time(dados: schemas.TimePublicoCreate, request: Request, db: Session = Depends(get_db)):
     """Publica um time na galeria SEM login. Devolve o id e um token que só quem publicou tem (para despublicar)."""
     if not publish_rate_limiter.is_allowed(_client_ip(request), max_requests=10, window_seconds=3600):
         raise HTTPException(status_code=429, detail="Você publicou muitos times em pouco tempo. Tente de novo mais tarde.")
+    if _tem_termo_bloqueado(dados.nome) or _tem_termo_bloqueado(dados.author):
+        raise HTTPException(status_code=422, detail="Nome ou autor com termo não permitido.")
+    ontem = datetime.utcnow() - timedelta(hours=24)
+    if db.query(models.TimePublico).filter(models.TimePublico.criado_em >= ontem).count() >= MAX_TIMES_POR_DIA:
+        raise HTTPException(status_code=429, detail="A galeria recebeu muitas publicações hoje. Tente amanhã.")
+    if not _passou_no_turnstile(dados.turnstile_token or "", _client_ip(request)):
+        raise HTTPException(status_code=403, detail="Verificação anti-robô falhou.")
     token = secrets.token_urlsafe(24)
     time_ = models.TimePublico(
         nome=dados.nome, author=dados.author, version=dados.version or "", members=dados.members,
@@ -798,7 +845,7 @@ def listar_times(
     """Galeria: busca por texto (nome, autor, personagem), por personagem exato e por versão do jogo. Mais novos primeiro."""
     def like(t: str) -> str:
         return "%" + t.replace("\\", "\\\\").replace("%", "\%").replace("_", "\_") + "%"
-    query = db.query(models.TimePublico)
+    query = _visiveis(db)
     if q.strip():
         query = query.filter(models.TimePublico.busca.like(like(_fold(q.strip())), escape="\\"))
     if personagem.strip():
@@ -810,10 +857,26 @@ def listar_times(
 
 @app.get("/times/{time_id}", response_model=schemas.TimePublicoCompleto, tags=["Times públicos"])
 def obter_time(time_id: str, db: Session = Depends(get_db)):
-    time_ = db.query(models.TimePublico).filter(models.TimePublico.id == time_id).first()
+    time_ = _visiveis(db).filter(models.TimePublico.id == time_id).first()
     if not time_:
         raise HTTPException(status_code=404, detail="Time não encontrado. O link pode ter sido removido por quem o criou.")
     return time_
+
+
+@app.post("/times/{time_id}/denunciar", tags=["Times públicos"])
+def denunciar_time(time_id: str, request: Request, db: Session = Depends(get_db)):
+    """Registra uma denúncia (uma por IP em cada time). Com 3 o time some da galeria e do link."""
+    ip = _client_ip(request)
+    if not report_rate_limiter.is_allowed(ip, max_requests=20, window_seconds=3600):
+        raise HTTPException(status_code=429, detail="Você denunciou muitos times em pouco tempo. Tente de novo mais tarde.")
+    if not db.query(models.TimePublico.id).filter(models.TimePublico.id == time_id).first():
+        raise HTTPException(status_code=404, detail="Time não encontrado.")
+    db.add(models.Denuncia(time_id=time_id, ip_hash=hashlib.sha256((ip + security.SECRET_KEY).encode()).hexdigest()))
+    try:
+        db.commit()
+    except IntegrityError:  # este IP já tinha denunciado este time
+        db.rollback()
+    return {"mensagem": "Denúncia registrada."}
 
 
 def _eh_admin(request: Request, x_admin_token: str) -> bool:

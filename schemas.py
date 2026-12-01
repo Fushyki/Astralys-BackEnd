@@ -214,6 +214,7 @@ class ProjetoSyncRequest(BaseModel):
 # ==========================================
 
 MAX_RESUMO_JSON_BYTES = 20_000
+MAX_TIME_DADOS_BYTES = 200_000  # o maior time dos exemplos do site tem ~22 mil
 
 
 def _limpa(v: str) -> str:
@@ -227,6 +228,7 @@ class TimePublicoCreate(BaseModel):
     members: List[str] = Field(..., min_length=1, max_length=4)
     resumo: Dict[str, Any]
     dados: Dict[str, Any]
+    turnstile_token: Optional[str] = Field(None, max_length=2048)  # só conferido, nunca guardado
 
     @field_validator('nome')
     @classmethod
@@ -259,7 +261,9 @@ class TimePublicoCreate(BaseModel):
     @field_validator('dados')
     @classmethod
     def limita_dados(cls, v: Dict[str, Any]) -> Dict[str, Any]:
-        return _check_project_size(v)
+        if len(json.dumps(v, ensure_ascii=False)) > MAX_TIME_DADOS_BYTES:
+            raise ValueError("O time excede o tamanho máximo permitido (200 KB).")
+        return v
 
 
 class TimePublicoCriado(BaseModel):

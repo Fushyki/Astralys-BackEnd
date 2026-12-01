@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, JSON
+from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, JSON, UniqueConstraint
 from sqlalchemy.orm import relationship
 from database import Base
 
@@ -72,3 +72,14 @@ class TimePublico(Base):
     dados = Column(JSON, nullable=False)    # projeto inteiro, para abrir uma cópia
     edit_token_hash = Column(String(64), nullable=False)
     criado_em = Column(DateTime, default=datetime.utcnow, index=True)
+
+
+class Denuncia(Base):
+    """Denúncia de um time da galeria: uma por IP (guardado só como hash com o SECRET_KEY)."""
+    __tablename__ = "astralys_denuncias"
+    __table_args__ = (UniqueConstraint("time_id", "ip_hash"),)
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    time_id = Column(String(36), ForeignKey("astralys_times_publicos.id", ondelete="CASCADE"), nullable=False)
+    ip_hash = Column(String(64), nullable=False)
+    criado_em = Column(DateTime, default=datetime.utcnow)
