@@ -894,7 +894,7 @@ def _eh_admin(request: Request, x_admin_token: str) -> bool:
     agora = time.time()
     if x_admin_token and len([t for t in admin_fail_limiter.history[ip] if agora - t < 3600]) >= 5:
         raise HTTPException(status_code=429, detail="Muitas tentativas de código. Tente de novo mais tarde.")
-    ok = len(admin) >= 12 and hmac.compare_digest(admin.encode(), x_admin_token.encode())
+    ok = len(admin) >= 32 and hmac.compare_digest(admin.encode(), x_admin_token.encode())
     if x_admin_token and not ok:
         admin_fail_limiter.is_allowed(ip, max_requests=10**6, window_seconds=3600)  # só registra a falha
     return ok

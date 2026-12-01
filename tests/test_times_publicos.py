@@ -70,20 +70,22 @@ def test_admin_remove_qualquer_time_e_so_com_token_forte(client, monkeypatch):
 
 def test_erro_repetido_no_codigo_bloqueia(client, monkeypatch):
     main.admin_fail_limiter.history.clear()
-    monkeypatch.setenv("ADMIN_TOKEN", "x" * 12)
+    monkeypatch.setenv("ADMIN_TOKEN", "x" * 32)
     c = publicar(client)
     for _ in range(5):
         assert client.delete(f"/times/{c['id']}", headers={"X-Admin-Token": "errado"}).status_code == 403
-    assert client.delete(f"/times/{c['id']}", headers={"X-Admin-Token": "x" * 12}).status_code == 429
+    assert client.delete(f"/times/{c['id']}", headers={"X-Admin-Token": "x" * 32}).status_code == 429
     main.admin_fail_limiter.history.clear()
 
 
 def test_verificar_admin(client, monkeypatch):
     main.admin_fail_limiter.history.clear()
-    monkeypatch.setenv("ADMIN_TOKEN", "x" * 12)
+    monkeypatch.setenv("ADMIN_TOKEN", "x" * 32)
     assert client.get("/admin/verificar").status_code == 403
     assert client.get("/admin/verificar", headers={"X-Admin-Token": "errado"}).status_code == 403
-    assert client.get("/admin/verificar", headers={"X-Admin-Token": "x" * 12}).json() == {"admin": True}
+    assert client.get("/admin/verificar", headers={"X-Admin-Token": "x" * 32}).json() == {"admin": True}
+    monkeypatch.setenv("ADMIN_TOKEN", "x" * 31)  # curto demais, mesmo digitado certo
+    assert client.get("/admin/verificar", headers={"X-Admin-Token": "x" * 31}).status_code == 403
     main.admin_fail_limiter.history.clear()
 
 
