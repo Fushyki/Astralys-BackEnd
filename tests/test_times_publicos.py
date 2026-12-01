@@ -11,7 +11,15 @@ from database import SessionLocal
 
 TIME = {
     "nome": "Mavuika Iansan", "author": "Davi", "version": "5.8", "members": ["Mavuika", "Iansan"],
-    "resumo": {"dps": 100000, "dpr": 900000, "moves": ["Ataque", "Skill"]}, "dados": {"x": 1},
+    "resumo": {
+        "dps": 100000.5, "dpr": 900000, "duration": 9, "shares": [0.75, 0.25], "actionCount": 3,
+        "members": [{"character": "Mavuika", "weapon": "Sem arma", "constellation": 0, "set": "ObsidianCodex"},
+                    {"character": "Iansan", "weapon": "Sem arma", "constellation": 6}],
+        "sequence": [{"member": 0, "label": "Skill", "times": 1, "time": 0.5}, {"member": 1, "label": "Ataque", "times": 2}],
+        "hits": [{"at": 0, "member": 0, "weight": 1, "burst": False, "letter": "E", "count": 1},
+                 {"at": 0.2, "to": 1, "ticks": [0.2, 1], "member": 1, "weight": 0.1, "burst": False, "letter": "N", "count": 2}],
+    },
+    "dados": {"x": 1},
 }
 
 
@@ -167,4 +175,47 @@ def test_denuncia_de_time_inexistente_e_limite_por_ip(client):
     for _ in range(20):
         assert client.post("/times/nao-existe/denunciar").status_code == 404
     assert client.post("/times/nao-existe/denunciar").status_code == 429
+    zerar_limites_de_times()
+
+
+def com_resumo(**mudancas):
+    return {**TIME, "resumo": {**TIME["resumo"], **mudancas}}
+
+
+def test_resumo_validado(client):
+    zerar_limites_de_times()
+    golpe, passo, membro = TIME["resumo"]["hits"][0], TIME["resumo"]["sequence"][0], TIME["resumo"]["members"][0]
+    ruins = {
+        "tipo errado": com_resumo(dps="100000"),
+        "booleano no lugar de número": com_resumo(dpr=True),
+        "fração no lugar de inteiro": com_resumo(actionCount=1.5),
+        "campo faltando": {**TIME, "resumo": {"dps": 1}},
+        "não é objeto": {**TIME, "resumo": [1]},
+        "negativo": com_resumo(dps=-1),
+        "membro 4": com_resumo(hits=[{**golpe, "member": 4}]),
+        "constelação 7": com_resumo(members=[{**membro, "constellation": 7}]),
+        "5 shares": com_resumo(shares=[0.2] * 5),
+        "5 membros": com_resumo(members=[membro] * 5),
+        "31 passos": com_resumo(sequence=[passo] * 31),
+        "31 ticks": com_resumo(hits=[{**golpe, "ticks": [0] * 31}]),
+        "301 golpes": com_resumo(hits=[golpe] * 301),
+        "texto enorme": com_resumo(sequence=[{**passo, "label": "x" * 201}]),
+    }
+    for nome, corpo in ruins.items():
+        zerar_limites_de_times()
+        assert client.post("/times", json=corpo).status_code == 422, nome
+    # NaN e Infinity não são JSON padrão, mas o servidor os lê: têm de ser recusados (e sem erro 500 na resposta).
+    for valor in ("NaN", "Infinity"):
+        zerar_limites_de_times()
+        corpo = json.dumps(TIME).replace("100000.5", valor)
+        r = client.post("/times", content=corpo, headers={"Content-Type": "application/json"})
+        assert r.status_code == 422, (valor, r.status_code)
+
+
+def test_resumo_guardado_sem_campos_extras(client):
+    zerar_limites_de_times()
+    c = publicar(client, resumo={**TIME["resumo"], "script": "x", "members": [{**TIME["resumo"]["members"][1], "extra": 1}]})
+    resumo = client.get(f"/times/{c['id']}").json()["resumo"]
+    assert "script" not in resumo and resumo["members"] == [{"character": "Iansan", "weapon": "Sem arma", "constellation": 6}]
+    assert resumo["hits"] == TIME["resumo"]["hits"] and resumo["sequence"] == TIME["resumo"]["sequence"]
     zerar_limites_de_times()

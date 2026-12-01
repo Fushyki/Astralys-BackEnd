@@ -14,6 +14,8 @@ from collections import defaultdict
 from fastapi import FastAPI, Depends, HTTPException, status, Request, Response, Query, Path, Header
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -35,6 +37,12 @@ app = FastAPI(
     description="Responsável por autenticação SSO JWT, perfis e sincronização de planilhas/projetos do Astralys com segurança extrema.",
     version="2.1.0"
 )
+
+@app.exception_handler(RequestValidationError)
+async def erro_de_validacao(request: Request, exc: RequestValidationError):
+    # Sem devolver o valor recebido: um NaN nele não vira JSON (erro 500), e senhas não voltam na resposta.
+    return JSONResponse(status_code=422, content={"detail": [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]})
+
 
 # ==========================================
 # 1. RATE LIMITER ANTI-BRUTE FORCE / DDOS
@@ -829,7 +837,7 @@ def publicar_time(dados: schemas.TimePublicoCreate, request: Request, db: Sessio
     time_ = models.TimePublico(
         nome=dados.nome, author=dados.author, version=dados.version or "", members=dados.members,
         busca=("|" + "|".join(_fold(m) for m in dados.members) + "| " + _fold(dados.nome) + " " + _fold(dados.author))[:600],
-        resumo=dados.resumo, dados=dados.dados,
+        resumo=dados.resumo.model_dump(exclude_none=True), dados=dados.dados,
         edit_token_hash=hashlib.sha256(token.encode()).hexdigest(),
     )
     db.add(time_)

@@ -1,7 +1,7 @@
 import json
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from datetime import datetime
-from typing import Optional, Dict, Any, List
+from typing import Annotated, Optional, Dict, Any, List
 import security
 
 MAX_PROJECT_JSON_BYTES = 1_000_000  # ~1 MB por projeto
@@ -221,12 +221,60 @@ def _limpa(v: str) -> str:
     return "".join(c for c in v if c.isprintable()).strip()
 
 
+# `resumo` = TeamSummary do site (src/features/community/teamSummary.ts) + CardHit (src/features/card/cardModel.ts).
+class _DoResumo(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", allow_inf_nan=False)
+
+
+_Fracao = Annotated[float, Field(ge=0, le=1)]
+_Membro = Annotated[int, Field(ge=0, le=3)]
+_Nome = Annotated[str, Field(max_length=100)]
+_Segundos = Annotated[float, Field(ge=0, le=86_400)]
+
+
+class GolpeDoCard(_DoResumo):
+    at: _Fracao
+    to: Optional[_Fracao] = None
+    ticks: Optional[List[_Fracao]] = Field(None, max_length=30)
+    member: _Membro
+    weight: _Fracao
+    burst: bool
+    letter: str = Field(..., max_length=4)
+    count: int = Field(..., ge=1, le=10_000)
+
+
+class MembroDoResumo(_DoResumo):
+    character: _Nome
+    weapon: _Nome
+    constellation: int = Field(..., ge=0, le=6)
+    set: Optional[_Nome] = None
+
+
+class PassoDaSequencia(_DoResumo):
+    member: _Membro
+    label: str = Field(..., max_length=200)  # o maior nome de golpe dos dados, com o personagem, tem ~100
+    times: int = Field(..., ge=1, le=100_000)
+    time: Optional[_Segundos] = None
+
+
+class ResumoDoTime(_DoResumo):
+    dps: float = Field(..., ge=0, le=1e12)
+    dpr: float = Field(..., ge=0, le=1e13)
+    duration: _Segundos
+    shares: List[Annotated[float, Field(ge=0, le=1.01)]] = Field(..., max_length=4)  # folga de arredondamento
+    members: List[MembroDoResumo] = Field(..., max_length=4)
+    sequence: List[PassoDaSequencia] = Field(..., max_length=30)  # MAX_SEQUENCE
+    actionCount: int = Field(..., ge=0, le=10_000)
+    # Teto: o menor golpe possível ocupa ~75 caracteres, então nos 20 KB do resumo não cabem 300.
+    hits: Optional[List[GolpeDoCard]] = Field(None, max_length=300)
+
+
 class TimePublicoCreate(BaseModel):
     nome: str = Field(..., min_length=1, max_length=120)
     author: Optional[str] = Field(None, max_length=40)
     version: Optional[str] = Field("", max_length=20)
     members: List[str] = Field(..., min_length=1, max_length=4)
-    resumo: Dict[str, Any]
+    resumo: ResumoDoTime
     dados: Dict[str, Any]
     turnstile_token: Optional[str] = Field(None, max_length=2048)  # só conferido, nunca guardado
 
@@ -251,9 +299,9 @@ class TimePublicoCreate(BaseModel):
             raise ValueError("Personagem inválido.")
         return v
 
-    @field_validator('resumo')
+    @field_validator('resumo', mode='before')
     @classmethod
-    def limita_resumo(cls, v: Dict[str, Any]) -> Dict[str, Any]:
+    def limita_resumo(cls, v: Any) -> Any:
         if len(json.dumps(v, ensure_ascii=False)) > MAX_RESUMO_JSON_BYTES:
             raise ValueError("Resumo do time grande demais.")
         return v
