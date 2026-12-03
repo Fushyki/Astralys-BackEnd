@@ -1,0 +1,18 @@
+# O plano gratuito do Render desliga a API depois de 15 min sem pedidos, e o primeiro pedido espera 30 s a 1 min.
+# Este job chama a rota leve "/" a cada 10 minutos para ela não dormir. Um serviço ligado o mês todo (~744 h)
+# cabe nas 750 h gratuitas do Render, se for o ÚNICO serviço gratuito da conta.
+# O GitHub desliga workflows agendados depois de 60 dias sem commits no repositório: reative em Actions se isso acontecer.
+name: Manter a API acordada
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Chamar a API
+        run: curl -fsS --retry 3 --retry-delay 20 --max-time 90 https://astralys-api.onrender.com/ || true

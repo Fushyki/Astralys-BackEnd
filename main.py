@@ -18,7 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 from typing import List
 from datetime import datetime, timedelta
 
@@ -853,7 +853,8 @@ def listar_times(
     """Galeria: busca por texto (nome, autor, personagem), por personagem exato e por versão do jogo. Mais novos primeiro."""
     def like(t: str) -> str:
         return "%" + t.replace("\\", "\\\\").replace("%", "\%").replace("_", "\_") + "%"
-    query = _visiveis(db)
+    # `dados` (o projeto inteiro, até 200 KB por time) não vai na lista: sem o defer, 24 times podem puxar MB do banco à toa.
+    query = _visiveis(db).options(defer(models.TimePublico.dados))
     if q.strip():
         query = query.filter(models.TimePublico.busca.like(like(_fold(q.strip())), escape="\\"))
     if personagem.strip():
