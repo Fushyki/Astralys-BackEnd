@@ -1,12 +1,12 @@
 # O plano gratuito do Render desliga a API depois de 15 min sem pedidos, e o primeiro pedido espera 30 s a 1 min.
-# Este job chama a rota leve "/" a cada 10 minutos para ela não dormir. Um serviço ligado o mês todo (~744 h)
+# Este job chama a rota leve "/" a cada 5 minutos para ela não dormir. Um serviço ligado o mês todo (~744 h)
 # cabe nas 750 h gratuitas do Render, se for o ÚNICO serviço gratuito da conta.
 # O GitHub desliga workflows agendados depois de 60 dias sem commits no repositório: reative em Actions se isso acontecer.
 name: Manter a API acordada
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 jobs:
